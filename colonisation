@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""A temporary British cat takeover for Linux terminals."""
+import argparse
+import base64
+import fcntl
+import io
+import os
+from pathlib import Path
+import random
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+import tty
+
+from PIL import Image, ImageOps
+
+ROOT = Path(__file__).resolve().parent
+RESET = "\033[0m"
+RED = "\033[38;2;244;72;92m"
+WHITE = "\033[38;2;237;241;255m"
+BLUE = "\033[38;2;72;124;241m"
+FLAG = (
+    "RWWBBBBBWRWBBBBBWWR",
+    "BBWRWWBBWRWBBWWRWBB",
+    "WWWWWWWWWRWWWWWWWWW",
+    "RRRRRRRRRRRRRRRRRRR",
+    "WWWWWWWWWRWWWWWWWWW",
+    "BBWRWWBBWRWBBWWRWBB",
+    "RWWBBBBBWRWBBBBBWWR",
+)
+STAGES = ("Висадка на клавіатуру", "Захоплення підвіконь",
+          "Реквізиція коробок", "Коронація кота", "Комп’ютер колонізовано!")
+
+
+def at(x, y):
+    return f"\033[{y + 1};{x + 1}H"
+
+
+def geometry():
+    data = fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8))
+    rows, cols, px, py = struct.unpack("HHHH", data)
+    return cols, rows, px // max(cols, 1), py // max(rows, 1)
+
+
+def banner(cols, top):
+    if top == 2:
+        return at((cols - 25) // 2, 0) + WHITE + "COLONISATION   /ᐠ •ᴥ• ᐟ\\"
+    x = (cols - 49) // 2
+    colors = dict(R=RED, W=WHITE, B=BLUE)
+    flag = "".join(at(x, y) + "".join(colors[c] + "█" for c in line)
+                   for y, line in enumerate(FLAG))
+    return (flag + at(x + 23, 1) + WHITE + "C O L O N I S A T I O N"
+            + at(x + 23, 3) + BLUE + "Британський котячий флот"
+            + at(x + 23, 5) + RED + r" /\_/\   " + WHITE + "(=^･ω･^=)")
+
+
+def footer(cols, rows, progress):
+    width = min(cols - 4, 76)
+    x = (cols - width) // 2
+    size = width - 7
+    n = int(progress * size)
+    label = "Колонізація комп’ютера"
+    stage = STAGES[int(progress * 4)]
+    if width >= len(label) + len(stage) + 3:
+        label += " · " + stage
+    elif progress == 1:
+        label = stage
+    return (at(x, rows - 4) + WHITE + label + "\033[K"
+            + at(x, rows - 3) + RED + "█" * n + BLUE + "░" * (size - n)
+            + WHITE + f"  {int(progress * 100):3d}%"
+            + at(x, rows - 2) + BLUE + "Esc / q   вийти" + RESET)
+
+
+def place(photo, area, recent):
+    cols, rows, cw, ch, top = area
+    available = rows - top - 5
+    scale = min(1, cols * cw * 0.48 / photo.width,
+                available * ch * random.uniform(.6, .92) / photo.height)
+    w = max(1, round(photo.width * scale / cw))
+    h = max(1, round(photo.height * scale / ch))
+
+    def overlap(point):
+        x, y = point
+        return sum(max(0, min(x+w, a+c) - max(x, a)) *
+                   max(0, min(y+h, b+d) - max(y, b))
+                   for a, b, c, d in recent)
+
+    points = [(random.randrange(1, cols-w), random.randint(top, top+available-h))
+              for _ in range(32)]
+    x, y = min(points, key=overlap)
+    return x, y, w, h
+
+
+def graphic(photo, rect, index, cw, ch):
+    x, y, w, h = rect
+    fitted = photo.copy()
+    if cw and ch:
+        fitted.thumbnail((w*cw, h*ch), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    fitted.save(buf, "PNG", compress_level=1)
+    data = base64.b64encode(buf.getvalue()).decode("ascii")
+    options = f"a=T,f=100,i={index},z={index},C=1,q=2,"
+    if not (cw and ch):
+        options += f"c={w},r={h},"
+    pieces = [at(x, y)]
+    for start in range(0, len(data), 4096):
+        more = int(start + 4096 < len(data))
+        pieces.append(f"\033_G{options}m={more};{data[start:start+4096]}\033\\")
+        options = "q=2,"
+    return "".join(pieces)
+
+
+def blocks(photo, rect):
+    x, y, w, h = rect
+    pixels = photo.resize((w, h*2), Image.Resampling.LANCZOS).load()
+    result = []
+    for row in range(h):
+        result.append(at(x, y+row))
+        for col in range(w):
+            r, g, b = pixels[col, row*2]
+            u, v, t = pixels[col, row*2+1]
+            result.append(f"\033[38;2;{r};{g};{b};48;2;{u};{v};{t}m▀")
+    return "".join(result) + RESET
+
+
+def music():
+    track = next(ROOT.glob("*.wav"), None)
+    if track:
+        for command in (["mpv", "--no-config", "--no-video", "--loop-file=inf", "--volume=65"],
+                        ["ffplay", "-nodisp", "-loop", "0", "-volume", "65"]):
+            if shutil.which(command[0]):
+                return subprocess.Popen(command + [str(track)], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return None
+
+
+def show(args, photos):
+    native = args.graphics == "kitty" or (args.graphics == "auto" and
+             (os.getenv("TERM") == "xterm-kitty" or
+              os.getenv("TERM_PROGRAM") in ("WezTerm", "ghostty") or
+              os.getenv("TERM") == "xterm-ghostty"))
+    clear = "\033_Ga=d,d=A,q=2;\033\\" if native else ""
+    old = termios.tcgetattr(0)
+    player = None
+    try:
+        tty.setcbreak(0)
+        print("\033[?1049h\033[?25l", end="", flush=True)
+        if not args.mute:
+            player = music()
+        start = time.monotonic()
+        layout = None
+        deck = []
+        while True:
+            elapsed = time.monotonic() - start
+            current = geometry()
+            cols, rows, cw, ch = current
+            top = 8 if rows >= 26 and cols >= 54 else 2
+            small = cols < 32 or rows < 12
+            if layout != current:
+                layout = current
+                recent = []
+                index = 0
+                next_photo = elapsed
+                print(clear + RESET + "\033[2J\033[H" +
+                      ("Мінімум 32×12" if small else banner(cols, top)), end="")
+            if not small:
+                if elapsed >= next_photo and index < 15:
+                    if not deck:
+                        deck = photos.copy()
+                        random.shuffle(deck)
+                    photo = deck.pop()
+                    rect = place(photo, (cols, rows, cw or 9, ch or 18, top), recent)
+                    recent = recent[-2:] + [rect]
+                    index += 1
+                    print(graphic(photo, rect, index, cw, ch) if native else blocks(photo, rect), end="")
+                    next_photo = elapsed + args.duration / 15
+                print(footer(cols, rows, min(1, elapsed / args.duration)), end="")
+            sys.stdout.flush()
+            if elapsed >= args.duration + 1.5:
+                return
+            if select.select([0], [], [], .05)[0] and os.read(0, 1) in (b"q", b"Q", b"\x1b"):
+                return
+    finally:
+        termios.tcsetattr(0, termios.TCSADRAIN, old)
+        print(clear + RESET + "\033[?25h\033[?1049l", end="", flush=True)
+        if player:
+            player.terminate()
+            try:
+                player.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                player.kill()
+                player.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Британські коти захоплюють термінал")
+    parser.add_argument("--duration", type=float, default=30, help="тривалість у секундах")
+    parser.add_argument("--mute", action="store_true", help="без музики")
+    parser.add_argument("--graphics", choices=["auto", "kitty", "blocks"], default="auto")
+    args = parser.parse_args()
+    if not 0 < args.duration < float("inf"):
+        parser.error("Вкажи додатну тривалість")
+    if not (os.isatty(0) and os.isatty(1)):
+        parser.error("Запусти програму в терміналі")
+    photos = []
+    for path in sorted(ROOT.glob("*.jpg")):
+        with Image.open(path) as image:
+            photos.append(ImageOps.exif_transpose(image).convert("RGB"))
+    if not photos:
+        parser.error("Поруч із програмою немає фото .jpg")
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        show(args, photos)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
