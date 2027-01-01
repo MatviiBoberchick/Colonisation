@@ -19,6 +19,7 @@ import tty
 
 from PIL import Image, ImageOps
 
+VERSION = "0.1.0-beta.1"
 ROOT = Path(__file__).resolve().parent
 RESET = "\033[0m"
 RED = "\033[38;2;244;72;92m"
@@ -33,8 +34,8 @@ FLAG = (
     "BBWRWWBBWRWBBWWRWBB",
     "RWWBBBBBWRWBBBBBWWR",
 )
-STAGES = ("Висадка на клавіатуру", "Захоплення підвіконь",
-          "Реквізиція коробок", "Коронація кота", "Комп’ютер колонізовано!")
+STAGES = ("Landing on the keyboard", "Claiming the windowsills",
+          "Seizing cardboard boxes", "Crowning the cat", "Computer colonised!")
 
 
 def at(x, y):
@@ -55,7 +56,7 @@ def banner(cols, top):
     flag = "".join(at(x, y) + "".join(colors[c] + "█" for c in line)
                    for y, line in enumerate(FLAG))
     return (flag + at(x + 23, 1) + WHITE + "C O L O N I S A T I O N"
-            + at(x + 23, 3) + BLUE + "Британський котячий флот"
+            + at(x + 23, 3) + BLUE + "Royal British Cat Fleet"
             + at(x + 23, 5) + RED + r" /\_/\   " + WHITE + "(=^･ω･^=)")
 
 
@@ -64,7 +65,7 @@ def footer(cols, rows, progress):
     x = (cols - width) // 2
     size = width - 7
     n = int(progress * size)
-    label = "Колонізація комп’ютера"
+    label = "Computer colonisation"
     stage = STAGES[int(progress * 4)]
     if width >= len(label) + len(stage) + 3:
         label += " · " + stage
@@ -73,7 +74,7 @@ def footer(cols, rows, progress):
     return (at(x, rows - 4) + WHITE + label + "\033[K"
             + at(x, rows - 3) + RED + "█" * n + BLUE + "░" * (size - n)
             + WHITE + f"  {int(progress * 100):3d}%"
-            + at(x, rows - 2) + BLUE + "Esc / q   вийти" + RESET)
+            + at(x, rows - 2) + BLUE + "Esc / q   Quit" + RESET)
 
 
 def place(photo, area, recent):
@@ -167,7 +168,7 @@ def show(args, photos):
                 index = 0
                 next_photo = elapsed
                 print(clear + RESET + "\033[2J\033[H" +
-                      ("Мінімум 32×12" if small else banner(cols, top)), end="")
+                      ("Minimum size 32×12" if small else banner(cols, top)), end="")
             if not small:
                 if elapsed >= next_photo and index < 15:
                     if not deck:
@@ -198,21 +199,23 @@ def show(args, photos):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Британські коти захоплюють термінал")
-    parser.add_argument("--duration", type=float, default=30, help="тривалість у секундах")
-    parser.add_argument("--mute", action="store_true", help="без музики")
-    parser.add_argument("--graphics", choices=["auto", "kitty", "blocks"], default="auto")
+    parser = argparse.ArgumentParser(description="Let British cats take over your terminal.")
+    parser.add_argument("--version", action="version", version=f"Colonisation {VERSION}")
+    parser.add_argument("--duration", type=float, default=30, help="seconds to reach 100%% (default 30)")
+    parser.add_argument("--mute", action="store_true", help="run without music")
+    parser.add_argument("--graphics", choices=["auto", "kitty", "blocks"], default="auto",
+                        help="select the image renderer (default auto)")
     args = parser.parse_args()
     if not 0 < args.duration < float("inf"):
-        parser.error("Вкажи додатну тривалість")
+        parser.error("Duration must be a positive, finite number of seconds.")
     if not (os.isatty(0) and os.isatty(1)):
-        parser.error("Запусти програму в терміналі")
+        parser.error("Run Colonisation in an interactive terminal.")
     photos = []
     for path in sorted(ROOT.glob("*.jpg")):
         with Image.open(path) as image:
             photos.append(ImageOps.exif_transpose(image).convert("RGB"))
     if not photos:
-        parser.error("Поруч із програмою немає фото .jpg")
+        parser.error("No .jpg photos found next to the script.")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         show(args, photos)
