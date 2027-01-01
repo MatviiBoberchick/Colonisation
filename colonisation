@@ -17,23 +17,57 @@ import termios
 import time
 import tty
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
-VERSION = "0.1.0-beta.1"
+VERSION = "0.1.0-beta.2"
 ROOT = Path(__file__).resolve().parent
 RESET = "\033[0m"
-RED = "\033[38;2;244;72;92m"
-WHITE = "\033[38;2;237;241;255m"
-BLUE = "\033[38;2;72;124;241m"
-FLAG = (
-    "RWWBBBBBWRWBBBBBWWR",
-    "BBWRWWBBWRWBBWWRWBB",
-    "WWWWWWWWWRWWWWWWWWW",
-    "RRRRRRRRRRRRRRRRRRR",
-    "WWWWWWWWWRWWWWWWWWW",
-    "BBWRWWBBWRWBBWWRWBB",
-    "RWWBBBBBWRWBBBBBWWR",
+GOLD = "\033[38;2;237;197;127m"
+WHITE = "\033[38;2;242;239;229m"
+DIM = "\033[38;2;143;163;191m"
+TRACK = "\033[38;2;60;74;96m"
+PALETTE = {
+    "B": (31, 65, 128), "R": (211, 39, 67), "W": (249, 246, 232),
+    "g": (229, 168, 71), "y": (255, 224, 142), "k": (27, 35, 52),
+    "s": (81, 95, 119), "m": (134, 150, 171), "l": (191, 201, 213),
+    "p": (229, 145, 147),
+}
+CAT = (
+    "...........y...........",
+    ".......y..ygy..y.......",
+    ".......gygggggyg.......",
+    "..mm....yyRyRyy....mm..",
+    "..mlm...ggggggg...mlm..",
+    "..mplmmmmmmmmmmmmmlpm..",
+    "..mpssmmsmsmsmsmmsspm..",
+    "..mssmmmsmsmsmsmmmssm..",
+    "..smmmmlmmmmmmmlmmmms..",
+    ".smmsssssmmmmmsssssmms.",
+    ".smmkyggkmmmmmkyggkmms.",
+    ".smmkgkkgmmmmmgkkgkmms.",
+    ".smmlggglllplllggglmms.",
+    "llsmmlllllkkklllllmmsll",
+    ".ssllmlllllslllllmllss.",
+    "ll..sslllslllslllss..ll",
+    "......sslllllllss......",
+    "........sssssss........",
 )
+
+
+def flag_pixel(x, y):
+    # Offset the red saltire on opposite halves of the Union Flag.
+    x, y = x - 15.5, y - 7.5
+    if abs(x) < 2 or abs(y) < 2:
+        return "R"
+    if abs(x) < 3 or abs(y) < 3:
+        return "W"
+    diagonal = abs(x) - 2 * abs(y)
+    if -2 < diagonal * (1 if x*y > 0 else -1) < 0:
+        return "R"
+    return "W" if abs(diagonal) < 3 else "B"
+
+
+FLAG = tuple("".join(flag_pixel(x, y) for x in range(32)) for y in range(16))
 STAGES = ("Landing on the keyboard", "Claiming the windowsills",
           "Seizing cardboard boxes", "Crowning the cat", "Computer colonised!")
 
@@ -48,60 +82,142 @@ def geometry():
     return cols, rows, px // max(cols, 1), py // max(rows, 1)
 
 
+def sprite(rows, x, y):
+    result = []
+    for row in range(0, len(rows), 2):
+        result.append(at(x, y + row // 2))
+        for upper, lower in zip(rows[row], rows[row + 1]):
+            if upper == lower == ".":
+                result.append(RESET + " ")
+                continue
+            r, g, b = PALETTE[lower if upper == "." else upper]
+            result.append(f"\033[38;2;{r};{g};{b}m")
+            if "." in (upper, lower):
+                result.append("\033[49m" + ("▄" if upper == "." else "▀"))
+            else:
+                r, g, b = PALETTE[lower]
+                result.append(f"\033[48;2;{r};{g};{b}m▀")
+    return "".join(result) + RESET
+
+
 def banner(cols, top):
     if top == 2:
-        return at((cols - 25) // 2, 0) + WHITE + "COLONISATION   /ᐠ •ᴥ• ᐟ\\"
-    x = (cols - 49) // 2
-    colors = dict(R=RED, W=WHITE, B=BLUE)
-    flag = "".join(at(x, y) + "".join(colors[c] + "█" for c in line)
-                   for y, line in enumerate(FLAG))
-    return (flag + at(x + 23, 1) + WHITE + "C O L O N I S A T I O N"
-            + at(x + 23, 3) + BLUE + "Royal British Cat Fleet"
-            + at(x + 23, 5) + RED + r" /\_/\   " + WHITE + "(=^･ω･^=)")
+        return at((cols - 23) // 2, 0) + GOLD + "C O L O N I S A T I O N"
+    wide = cols >= 88
+    title = "C O L O N I S A T I O N" if wide else "COLONISATION"
+    subtitle = "Royal British Cat Fleet" if wide else "Royal Cat Fleet"
+    x = (cols - (85 if wide else 52)) // 2
+    if wide:
+        art = sprite(FLAG, x, 1) + sprite(CAT, x + 62, 0)
+        centre = x + 47
+    else:
+        art = sprite(FLAG, x, 1)
+        centre = x + 43
+    rule = "─────  ✦  ─────"
+    return (art + at(centre - len(title)//2, 3) + WHITE + "\033[1m" + title + RESET
+            + at(centre - len(rule)//2, 4) + GOLD + rule
+            + at(centre - len(subtitle)//2, 5) + DIM + subtitle + RESET)
 
 
 def footer(cols, rows, progress):
     width = min(cols - 4, 76)
     x = (cols - width) // 2
     size = width - 7
-    n = int(progress * size)
-    label = "Computer colonisation"
+    full = int(progress * (size - 1))
+    bar = GOLD + "━" * full + "◆" + TRACK + "─" * (size - full - 1)
     stage = STAGES[int(progress * 4)]
-    if width >= len(label) + len(stage) + 3:
-        label += " · " + stage
-    elif progress == 1:
-        label = stage
-    return (at(x, rows - 4) + WHITE + label + "\033[K"
-            + at(x, rows - 3) + RED + "█" * n + BLUE + "░" * (size - n)
-            + WHITE + f"  {int(progress * 100):3d}%"
-            + at(x, rows - 2) + BLUE + "Esc / q   Quit" + RESET)
+    label = "COLONISATION"
+    if width >= len(label) + len(stage) + 5:
+        stage = GOLD + label + DIM + "  /  " + WHITE + stage
+    return (at(x, rows - 4) + WHITE + stage + "\033[K"
+            + at(x, rows - 3) + bar + WHITE + f"  {int(progress * 100):3d}%"
+            + at(x, rows - 2) + DIM + "Esc / q   Quit" + RESET)
 
 
-def place(photo, area, recent):
-    cols, rows, cw, ch, top = area
-    available = rows - top - 5
-    scale = min(1, cols * cw * 0.48 / photo.width,
-                available * ch * random.uniform(.6, .92) / photo.height)
-    w = max(1, round(photo.width * scale / cw))
-    h = max(1, round(photo.height * scale / ch))
+def place(photo, cols, rows, top, cw, ch, visible, seed):
+    # One bit per terminal cell tracks the exposed portion of each layer.
+    rng = random.Random(seed)
+    width, height = cols - 2, rows - 5 - top
+    target = rng.uniform(.12, .32) if rng.random() < .45 else 0
+    best = None
+    for attempt in range(80):
+        fraction = rng.uniform(.36, .55) * (.78 ** (attempt // 20))
+        scale = min(1.5, fraction * width * cw / photo.width,
+                    fraction * height * ch / photo.height)
+        w = max(1, round(photo.width * scale / cw))
+        h = max(1, round(photo.height * scale / ch))
+        x = rng.randint(1, cols - 1 - w)
+        y = rng.randint(top, rows - 5 - h)
+        line = ((1 << w) - 1) << x
+        mask = sum(line << (row * cols) for row in range(y-top, y-top+h))
+        covered = [(layer & mask).bit_count() for layer, _ in visible]
+        if any(layer.bit_count() - lost < minimum
+               for (layer, minimum), lost in zip(visible, covered)):
+            continue
+        score = abs(sum(covered) / (w*h) - target) + .08 * (attempt // 20)
+        if best is None or score < best[0]:
+            best = score, (x, y, w, h), mask
+        if score < .03:
+            break
 
-    def overlap(point):
-        x, y = point
-        return sum(max(0, min(x+w, a+c) - max(x, a)) *
-                   max(0, min(y+h, b+d) - max(y, b))
-                   for a, b, c, d in recent)
+    if best is None:
+        # Even the minimum 32 × 12 layout has more cells than photos.
+        used = sum(layer for layer, minimum in visible
+                   if layer.bit_count() <= minimum)
+        bit = next(i for i in range(cols * height)
+                   if 0 < i % cols < cols-1 and not (used >> i) & 1)
+        best = 0, (bit % cols, top + bit // cols, 1, 1), 1 << bit
+    _, rect, mask = best
+    visible[:] = [(layer & ~mask, minimum) for layer, minimum in visible]
+    minimum = min(width * height // 15, max(1, mask.bit_count() // 4))
+    visible.append((mask, minimum))
+    return rect
 
-    points = [(random.randrange(1, cols-w), random.randint(top, top+available-h))
-              for _ in range(32)]
-    x, y = min(points, key=overlap)
-    return x, y, w, h
+
+def prepare(photo, rect, cw, ch):
+    _, _, w, h = rect
+    fitted = ImageOps.contain(photo, (w*cw, h*ch), Image.Resampling.LANCZOS)
+    if fitted.size != photo.size:
+        fitted = fitted.filter(ImageFilter.UnsharpMask(radius=1, percent=48, threshold=4))
+    return fitted
+
+
+def sixel(photo, rect, cw, ch):
+    fitted = prepare(photo, rect, cw, ch)
+    palette_image = fitted.quantize(colors=256)
+    indexed = fitted.quantize(palette=palette_image, dither=Image.Dither.FLOYDSTEINBERG)
+    width, height = indexed.size
+    palette = indexed.getpalette()
+    parts = [at(*rect[:2]), f'\033P0;1;0q"1;1;{width};{height}']
+    for i in range(0, len(palette), 3):
+        r, g, b = (round(v * 100 / 255) for v in palette[i:i+3])
+        parts.append(f"#{i//3};2;{r};{g};{b}")
+
+    # A Sixel byte packs one vertical strip of six pixels for one colour.
+    pixels = indexed.tobytes()
+    for y in range(0, height, 6):
+        lines = {}
+        for dy in range(min(6, height-y)):
+            start = (y+dy)*width
+            bit = 1 << dy
+            for x, colour in enumerate(pixels[start:start+width]):
+                if colour not in lines:
+                    lines[colour] = bytearray(b"?" * width)
+                lines[colour][x] += bit
+        for colour, line in lines.items():
+            body = line.rstrip(b"?")
+            offset = len(body) - len(body.lstrip(b"?"))
+            prefix = f"!{offset}?" if offset > 3 else "?" * offset
+            parts.append(f"$#{colour}{prefix}" + body[offset:].decode("ascii"))
+        if y + 6 < height:
+            parts.append("-")
+    parts.append("\033\\")
+    return "".join(parts)
 
 
 def graphic(photo, rect, index, cw, ch):
     x, y, w, h = rect
-    fitted = photo.copy()
-    if cw and ch:
-        fitted.thumbnail((w*cw, h*ch), Image.Resampling.LANCZOS)
+    fitted = prepare(photo, rect, cw, ch) if cw and ch else photo
     buf = io.BytesIO()
     fitted.save(buf, "PNG", compress_level=1)
     data = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -141,11 +257,16 @@ def music():
 
 
 def show(args, photos):
-    native = args.graphics == "kitty" or (args.graphics == "auto" and
-             (os.getenv("TERM") == "xterm-kitty" or
-              os.getenv("TERM_PROGRAM") in ("WezTerm", "ghostty") or
-              os.getenv("TERM") == "xterm-ghostty"))
-    clear = "\033_Ga=d,d=A,q=2;\033\\" if native else ""
+    mode = args.graphics
+    if mode == "auto":
+        term = os.getenv("TERM", "")
+        if term.startswith("foot"):
+            mode = "sixel"
+        elif term in ("xterm-kitty", "xterm-ghostty") or os.getenv("TERM_PROGRAM") in ("WezTerm", "ghostty"):
+            mode = "kitty"
+        else:
+            mode = "blocks"
+    clear = "\033_Ga=d,d=A,q=2;\033\\" if mode == "kitty" else ""
     old = termios.tcgetattr(0)
     player = None
     try:
@@ -156,30 +277,42 @@ def show(args, photos):
         start = time.monotonic()
         layout = None
         deck = []
+        layers = []
+        next_photo = 0
         while True:
             elapsed = time.monotonic() - start
             current = geometry()
             cols, rows, cw, ch = current
-            top = 8 if rows >= 26 and cols >= 54 else 2
+            top = 10 if rows >= 26 and cols >= 54 else 2
             small = cols < 32 or rows < 12
             if layout != current:
                 layout = current
-                recent = []
+                visible = []
                 index = 0
-                next_photo = elapsed
                 print(clear + RESET + "\033[2J\033[H" +
                       ("Minimum size 32×12" if small else banner(cols, top)), end="")
             if not small:
-                if elapsed >= next_photo and index < 15:
+                if index == len(layers) and elapsed >= next_photo and index < 15:
                     if not deck:
                         deck = photos.copy()
                         random.shuffle(deck)
-                    photo = deck.pop()
-                    rect = place(photo, (cols, rows, cw or 9, ch or 18, top), recent)
-                    recent = recent[-2:] + [rect]
-                    index += 1
-                    print(graphic(photo, rect, index, cw, ch) if native else blocks(photo, rect), end="")
+                    layers.append((deck.pop(), random.getrandbits(64)))
                     next_photo = elapsed + args.duration / 15
+                if index < len(layers):
+                    photo, seed = layers[index]
+                    rect = place(photo, cols, rows, top, cw or 9, ch or 18, visible, seed)
+                    if mode == "kitty":
+                        frame = graphic(photo, rect, index + 1, cw, ch)
+                    elif mode == "sixel" and cw and ch:
+                        frame = sixel(photo, rect, cw, ch)
+                    else:
+                        frame = blocks(photo, rect)
+                    # Encoding can outlast a resize. Discard stale coordinates.
+                    if geometry() != current:
+                        layout = None
+                        continue
+                    print(frame, end="")
+                    index += 1
                 print(footer(cols, rows, min(1, elapsed / args.duration)), end="")
             sys.stdout.flush()
             if elapsed >= args.duration + 1.5:
@@ -203,7 +336,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"Colonisation {VERSION}")
     parser.add_argument("--duration", type=float, default=30, help="seconds to reach 100%% (default 30)")
     parser.add_argument("--mute", action="store_true", help="run without music")
-    parser.add_argument("--graphics", choices=["auto", "kitty", "blocks"], default="auto",
+    parser.add_argument("--graphics", choices=["auto", "kitty", "sixel", "blocks"], default="auto",
                         help="select the image renderer (default auto)")
     args = parser.parse_args()
     if not 0 < args.duration < float("inf"):
